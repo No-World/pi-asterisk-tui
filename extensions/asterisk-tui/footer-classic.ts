@@ -172,7 +172,9 @@ function renderStatsBlock(
 		}
 	}
 	if (segments.cost !== "off") {
-		let costText = `${glyphs.cost} $${totals.cost.toFixed(3)}`;
+		// Session cost as pi's /session reports it: assistant usage plus prompt-cache warming.
+		let costText = `${glyphs.cost} $${(totals.cost + totals.warm.cost).toFixed(3)}`;
+		// Blended rate stays assistant-only: a cache replay would read as a perfect hit.
 		if (segments.cost === "cost+rate" && totals.totalTokens > 0) {
 			costText += ` · $${(totals.cost / (totals.totalTokens / 1_000_000)).toFixed(2)}/M`;
 		}

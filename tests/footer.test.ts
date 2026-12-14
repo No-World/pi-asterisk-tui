@@ -356,6 +356,7 @@ test("normalizes invalid usage totals", () => {
 	assert.deepEqual(getUsageTotals(ctx), {
 		input: 0, output: 0, cacheRead: 100, cacheWrite: 0, cost: 0, totalTokens: 0, cacheHitRate: 100,
 		tools: { input: 0, output: 0, cost: 0 },
+		warm: { input: 0, output: 0, cost: 0 },
 	});
 	invalidateUsageCache();
 });
@@ -432,9 +433,38 @@ test("usage totals bucket summarization calls as side spend", () => {
 	invalidateUsageCache();
 });
 
+test("usage totals split recorded usage entries the way pi's cost breakdown does", () => {
+	// pi ≥1.5.1 keeps idle prompt caches warm (`usage` entries of kind "cache_warm")
+	// and `pi.appendUsage()` records spend no message carries (kind names the
+	// source, e.g. "subagent"). pi's /session total counts both; neither may
+	// touch the assistant-only token counters or the cache-hit rate.
+	const ctx = {
+		sessionManager: {
+			getEntries: () => [
+				{ id: "a1", timestamp: 1, type: "message", message: { role: "assistant", usage: { input: 40, output: 8, cacheRead: 0, cacheWrite: 0, totalTokens: 48, cost: { total: 0.002 } } } },
+				{ id: "w1", timestamp: 2, type: "usage", kind: "cache_warm", provider: "openai", model: "gpt-5", usage: { input: 0, output: 1, cacheRead: 50_000, cacheWrite: 0, totalTokens: 50_001, cost: { total: 0.03 } } },
+				{ id: "u1", timestamp: 3, type: "usage", kind: "subagent", provider: "openai", model: "gpt-5", usage: { input: 1_000, output: 200, cacheRead: 0, cacheWrite: 300, totalTokens: 1_500, cost: { total: 0.4 } } },
+			],
+		},
+	} as unknown as ExtensionContext;
+
+	invalidateUsageCache();
+	const totals = getUsageTotals(ctx);
+	// Main counters: the assistant message only (a cache replay is not a hit-rate sample).
+	assert.equal(totals.input, 40);
+	assert.equal(totals.cacheRead, 0);
+	assert.equal(totals.cost, 0.002);
+	assert.equal(totals.cacheHitRate, 0);
+	// Cache warming is prompt spend on this session's own prompt.
+	assert.deepEqual(totals.warm, { input: 0, output: 1, cost: 0.03 });
+	// Extension-recorded spend joins the side-spend bucket (input + cacheWrite, like the other side-spend).
+	assert.deepEqual(totals.tools, { input: 1_300, output: 200, cost: 0.4 });
+	invalidateUsageCache();
+});
+
 test("classic cost segment shows the tools side-spend suffix when present", () => {
 	let footerFactory: NonNullable<Parameters<ExtensionContext["ui"]["setFooter"]>[0]> | undefined;
-	const entries = [
+	const entries: Array<Record<string, unknown>> = [
 		{
 			id: "usage-1",
 			timestamp: Date.now(),
@@ -511,6 +541,21 @@ test("classic cost segment shows the tools side-spend suffix when present", () =
 	// Main cost stays assistant-only; side spend rides along dimmed.
 	assert.ok(out.includes("$0.010"), `main cost missing\n${out}`);
 	assert.ok(out.includes("+$9.500 tools"), `side-spend suffix missing\n${out}`);
+
+	// A cache-warming entry joins the session cost (pi's /session scope) without a suffix of its own.
+	entries.push({
+		id: "warm-1",
+		timestamp: Date.now(),
+		type: "usage",
+		kind: "cache_warm",
+		provider: "openai",
+		model: "gpt-5",
+		usage: { input: 0, output: 1, cacheRead: 50_000, cacheWrite: 0, cost: { total: 0.015 } },
+	});
+	invalidateUsageCache();
+	const warmed = component.render(160).join("\n");
+	assert.ok(warmed.includes("$0.025"), `cache warming not added to the session cost\n${warmed}`);
+	assert.ok(!warmed.includes("$0.010"), `assistant-only cost still shown\n${warmed}`);
 });
 
 test("hud cost segment shows the tools side-spend suffix when present", () => {

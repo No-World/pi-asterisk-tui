@@ -28,10 +28,18 @@ export interface UsageTotals {
 	cacheHitRate: number | undefined;
 	/** Side-spend, mirroring pi's own "Tools/summaries" bucket in
 	 * core/usage-totals.js: toolResult message usage (the tool's own LLM calls,
-	 * e.g. subagents) plus compaction/branch_summary summarization calls. Real
-	 * session cost, but not main-context accounting — never folded into the
-	 * counters above, which stay assistant-only. */
+	 * e.g. subagents) plus compaction/branch_summary summarization calls, and
+	 * usage entries an extension recorded through `pi.appendUsage()` under any
+	 * kind other than `cache_warm` (pi names the source, e.g. "subagent").
+	 * Real session cost, but not main-context accounting — never folded into
+	 * the counters above, which stay assistant-only. */
 	tools: SideSpendTotals;
+	/** Prompt-cache warming (pi ≥1.5.1 `usage` entries of kind `cache_warm`):
+	 * spend on this session's own prompt that no assistant message carries.
+	 * Counted toward the session cost, not toward the token counters or the
+	 * blended $/M rate, which would read a pure cache replay as a perfect hit
+	 * rate. */
+	warm: SideSpendTotals;
 }
 
 export interface SideSpendTotals {
@@ -56,14 +64,15 @@ export function getUsageTotals(ctx: ExtensionContext): UsageTotals {
 		input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, totalTokens: 0,
 		cacheHitRate: undefined,
 		tools: { input: 0, output: 0, cost: 0 },
+		warm: { input: 0, output: 0, cost: 0 },
 	};
-	const addSideSpend = (u: ToolResultMessage["usage"]) => {
+	const addSideSpend = (bucket: SideSpendTotals, u: ToolResultMessage["usage"]) => {
 		if (!u) return;
 		// Mirror the main counters' convention: cacheWrite bills near full
 		// price, so it counts toward the input-side figure.
-		totals.tools.input += finiteOrZero(u.input) + finiteOrZero(u.cacheWrite);
-		totals.tools.output += finiteOrZero(u.output);
-		totals.tools.cost += finiteOrZero(u.cost?.total);
+		bucket.input += finiteOrZero(u.input) + finiteOrZero(u.cacheWrite);
+		bucket.output += finiteOrZero(u.output);
+		bucket.cost += finiteOrZero(u.cost?.total);
 	};
 	for (const entry of ctx.sessionManager.getEntries()) {
 		if (entry.type === "message" && entry.message?.role === "assistant") {
@@ -82,9 +91,13 @@ export function getUsageTotals(ctx: ExtensionContext): UsageTotals {
 			totals.cost += finiteOrZero(u.cost?.total);
 			totals.totalTokens += finiteOrZero(u.totalTokens);
 		} else if (entry.type === "message" && entry.message?.role === "toolResult") {
-			addSideSpend((entry.message as ToolResultMessage).usage);
+			addSideSpend(totals.tools, (entry.message as ToolResultMessage).usage);
 		} else if (entry.type === "branch_summary" || entry.type === "compaction") {
-			addSideSpend(entry.usage);
+			addSideSpend(totals.tools, entry.usage);
+		} else if (entry.type === "usage") {
+			// Same split pi's cost breakdown makes: cache warming is model-attributed
+			// prompt spend; an extension's recorded usage (e.g. subagents) is side-spend.
+			addSideSpend(entry.kind === "cache_warm" ? totals.warm : totals.tools, entry.usage);
 		}
 	}
 	const promptTotal = totals.input + totals.cacheRead;

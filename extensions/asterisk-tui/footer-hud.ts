@@ -322,8 +322,8 @@ function todayStartMs(): number {
 	return d.getTime();
 }
 
-/** Sum today's cost across this project's session files. Assistant usage plus
- * tools/summaries side-spend, matching the session-cost segment's scope. */
+/** Sum today's cost across this project's session files. Assistant usage, cache warming, extension-recorded usage and
+ * tools/summaries side-spend — the session-cost segment's scope. */
 function collectDailyCost(sessionDir: string | null): number {
 	if (!sessionDir) return 0;
 	let total = 0;
@@ -344,7 +344,8 @@ function collectDailyCost(sessionDir: string | null): number {
 			for (const line of content.split("\n")) {
 				if (
 					!line.includes('"assistant"') && !line.includes('"toolResult"') &&
-					!line.includes('"compaction"') && !line.includes('"branch_summary"')
+					!line.includes('"compaction"') && !line.includes('"branch_summary"') &&
+					!line.includes('"type":"usage"')
 				) continue;
 				try {
 					const e = JSON.parse(line);
@@ -353,6 +354,8 @@ function collectDailyCost(sessionDir: string | null): number {
 					} else if (e.type === "message" && e.message?.role === "toolResult") {
 						total += e.message.usage?.cost?.total ?? 0;
 					} else if (e.type === "branch_summary" || e.type === "compaction") {
+						total += e.usage?.cost?.total ?? 0;
+					} else if (e.type === "usage") {
 						total += e.usage?.cost?.total ?? 0;
 					}
 				} catch {
@@ -670,12 +673,15 @@ export function installHudFooter(
 					right1.push(theme.fg("muted", statSegment(hud.statStyle, glyphs.working, strings.timeLabel, formatDuration(workingMs))));
 				}
 				if (hud.cost !== "off") {
-					let costValue = `$${totals.cost.toFixed(2)}`;
+					// Session cost as pi's /session reports it: assistant usage plus prompt-cache
+					// warming (no assistant message carries it); side-spend rides as the suffix.
+					let costValue = `$${(totals.cost + totals.warm.cost).toFixed(2)}`;
 					// Side-spend (tools/summaries) rides the same segment: zero
 					// side-spend renders exactly as before.
 					if (totals.tools.cost > 0) {
 						costValue += strings.toolsSuffix(totals.tools.cost.toFixed(2));
 					}
+					// Blended rate stays assistant-only: a cache replay would read as a perfect hit.
 					if (hud.cost === "cost+rate" && totals.totalTokens > 0) {
 						const rate = totals.cost / (totals.totalTokens / 1_000_000);
 						costValue += ` · $${rate.toFixed(2)}/M`;

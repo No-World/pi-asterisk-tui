@@ -121,6 +121,8 @@ export class TurnTelemetryTracker {
 	private lastMessageTps: number | null = null;
 	/** Tool executions started in the current agent run (live, for the working indicator). */
 	private liveToolCalls = 0;
+	/** Tool-call ids the model issued in the current run (assistant `toolCall` blocks). */
+	private modelToolCallIds = new Set<string>();
 	/** Exact output tokens of completed messages in the current agent run. */
 	private agentRunOutputTokens = 0;
 	/** Input+cacheWrite+cacheRead of completed messages in the current run. */
@@ -158,6 +160,20 @@ export class TurnTelemetryTracker {
 	/** Tool executions started so far in the current agent run. */
 	getLiveToolCalls(): number {
 		return this.liveToolCalls;
+	}
+
+	/**
+	 * True for a tool call another tool made (a codemode script's inner calls).
+	 * pi emits start/end events for those too, but they have no transcript row
+	 * and pi's own /session count leaves them out, so the tool counts and the
+	 * tool-busy time skip them. `parentToolCallId` is the contract; pi's event
+	 * forwarder currently drops it, hence the fallback: an id that is not one of
+	 * this run's model-issued tool calls. Lenient while no id was seen yet (for
+	 * example after a mid-run /reload) so nothing is under-counted.
+	 */
+	isNestedToolCall(event: { toolCallId: string; parentToolCallId?: string }): boolean {
+		if (event.parentToolCallId !== undefined) return true;
+		return this.modelToolCallIds.size > 0 && !this.modelToolCallIds.has(event.toolCallId);
 	}
 
 	/** Summary of the most recently settled agent run, or the live run while it streams. */
@@ -282,6 +298,7 @@ export class TurnTelemetryTracker {
 				this.agentRunCostUsd = 0;
 				this.toolBusyAccumMs = 0;
 				this.activeToolStarts = [];
+				this.modelToolCallIds = new Set();
 					this.agentSummaries = [];
 					this.agentRunThinkingMs = [];
 				}
@@ -301,6 +318,7 @@ export class TurnTelemetryTracker {
 				this.endMessage(event.message);
 				return;
 			case "tool_execution_start":
+				if (this.isNestedToolCall(event)) return;
 				this.liveToolCalls++;
 				this.activeToolStarts.push(this.now());
 				if (this.turn) {
@@ -308,6 +326,7 @@ export class TurnTelemetryTracker {
 				}
 				return;
 			case "tool_execution_end": {
+				if (this.isNestedToolCall(event)) return;
 				const started = this.activeToolStarts.shift();
 				if (started !== undefined) this.toolBusyAccumMs += Math.max(0, this.now() - started);
 				return;
@@ -332,7 +351,16 @@ export class TurnTelemetryTracker {
 		};
 	}
 
+	/** Model-issued tool calls of the run: the ids of the assistant message's `toolCall` blocks. */
+	private rememberToolCalls(message: AgentMessage): void {
+		if (!isAssistantMessage(message) || !Array.isArray(message.content)) return;
+		for (const block of message.content) {
+			if (block?.type === "toolCall" && typeof block.id === "string") this.modelToolCallIds.add(block.id);
+		}
+	}
+
 	private startMessage(message: AgentMessage): void {
+		this.rememberToolCalls(message);
 		if (!this.turn || !isAssistantMessage(message)) return;
 		const now = this.now();
 		this.turn.currentMessage = {
@@ -350,6 +378,7 @@ export class TurnTelemetryTracker {
 	}
 
 	private updateMessage(event: MessageUpdateEvent): void {
+		this.rememberToolCalls(event.message);
 		const turn = this.turn;
 		const current = turn?.currentMessage;
 		const message = event.message;
@@ -405,6 +434,7 @@ export class TurnTelemetryTracker {
 	}
 
 	private endMessage(message: AgentMessage): void {
+		this.rememberToolCalls(message);
 		const turn = this.turn;
 		if (!turn || !isAssistantMessage(message)) return;
 
