@@ -936,3 +936,45 @@ test("input and cache-read light up at message start (anthropic message_start us
 	tracker.handle(update({ ...message, usage: { ...message.usage, input: 50_000, cacheRead: 3_700_000 } }));
 	assert.equal(tracker.getRunInputTokens(), 50_000 + 3_700_000);
 });
+
+test("nested tool calls (codemode script internals) stay out of the tool counts and busy time", () => {
+	let now = 0;
+	const tracker = new TurnTelemetryTracker(() => now);
+	tracker.handle({ type: "agent_start" });
+
+	// The model issued one call; pi runs the script, which reaches two tools
+	// through it. pi emits start/end for those too (ids like `<parent>/<n>`),
+	// but they have no transcript row and /session does not count them.
+	const message = makeMessage(20, 50);
+	message.content = [{ type: "toolCall", id: "call-1", name: "codemode", arguments: {} }];
+	startTurn(tracker, message);
+	tracker.handle({ type: "message_end", message });
+
+	now = 1_000;
+	tracker.handle({ type: "tool_execution_start", toolCallId: "call-1", toolName: "codemode", args: {} });
+	now = 2_000;
+	tracker.handle({ type: "tool_execution_start", toolCallId: "call-1/1", toolName: "bash", args: {} });
+	now = 3_000;
+	tracker.handle({ type: "tool_execution_end", toolCallId: "call-1/1", toolName: "bash", result: {}, isError: false });
+	now = 4_000;
+	tracker.handle({ type: "tool_execution_start", toolCallId: "call-1/2", toolName: "read", args: {} });
+	now = 5_000;
+	tracker.handle({ type: "tool_execution_end", toolCallId: "call-1/2", toolName: "read", result: {}, isError: false });
+	assert.equal(tracker.getLiveToolCalls(), 1);
+	now = 6_000;
+	tracker.handle({ type: "tool_execution_end", toolCallId: "call-1", toolName: "codemode", result: {}, isError: false });
+
+	// Only the outer call's window counts as tool time: 1s → 6s.
+	assert.equal(tracker.getToolBusyMs(), 5_000);
+	assert.equal(tracker.isNestedToolCall({ toolCallId: "call-1/1" }), true);
+	assert.equal(tracker.isNestedToolCall({ toolCallId: "call-1" }), false);
+	// The event's own parent id is the contract, even for an id never seen in a message.
+	assert.equal(tracker.isNestedToolCall({ toolCallId: "x", parentToolCallId: "call-1" }), true);
+
+	// Lenient while no model-issued id was seen (mid-run /reload): nothing is nested.
+	const reloaded = new TurnTelemetryTracker(() => 0);
+	reloaded.handle({ type: "agent_start" });
+	assert.equal(reloaded.isNestedToolCall({ toolCallId: "call-9/1" }), false);
+	reloaded.handle({ type: "tool_execution_start", toolCallId: "call-9/1", toolName: "bash", args: {} });
+	assert.equal(reloaded.getLiveToolCalls(), 1);
+});

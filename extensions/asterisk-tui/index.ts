@@ -532,6 +532,8 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_execution_start", (event) => {
 		turnTelemetry.handle(event);
+		// A nested call (codemode script internals) has no transcript row, so it is not a tool the per-tool settings can address either.
+		if (turnTelemetry.isNestedToolCall(event)) return;
 		if (typeof event.toolName === "string") observeToolName(event.toolName);
 	});
 
