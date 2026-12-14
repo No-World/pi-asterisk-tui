@@ -943,7 +943,9 @@ class SettingsUi implements SettingsUiHandle {
 		}
 		if (this.cachedLines && this.cachedWidth === width) return this.cachedLines;
 		this.cachedWidth = width;
-		this.cachedLines = this.container.render(width);
+		// Copy: pi-tui ≥1.6 hands back the container's cached (readonly) render
+		// array while its children are unchanged — it must not become ours to serve.
+		this.cachedLines = [...this.container.render(width)];
 		return this.cachedLines;
 	}
 

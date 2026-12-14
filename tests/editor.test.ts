@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { KeybindingsManager } from "@earendil-works/pi-coding-agent";
-import { TuiMainScreen, visibleWidth, type EditorTheme, type Terminal, type TUI } from "@earendil-works/pi-tui";
-import { installEditor, OpenTuiEditor, type WorkingStatusIndicator } from "../extensions/asterisk-tui/editor.ts";
+import { CURSOR_MARKER, TuiMainScreen, visibleWidth, type EditorTheme, type Terminal, type TUI } from "@earendil-works/pi-tui";
+import { installEditor, OpenTuiEditor, removeSoftwareCursor, type WorkingStatusIndicator } from "../extensions/asterisk-tui/editor.ts";
 import { stripAnsi } from "../extensions/asterisk-tui/utils.ts";
 
 const tui = {
@@ -525,4 +525,34 @@ test("leaves narrow unframed editor mouse coordinates unchanged", () => {
 		ctrl: false,
 	});
 	assert.equal(editor.getCursor().col, 0);
+});
+
+/** pi-tui ≥1.5 cursor cell brackets; older pi drew reverse video instead. */
+const FAKE_START = "\x1b_pi:fc\x07";
+const FAKE_END = "\x1b_pi:/fc\x07";
+
+test("software cursor removal covers both pi-tui cursor forms", () => {
+	// Legacy reverse-video cell (pi-tui <1.5): styling removed, the cell text stays.
+	assert.deepEqual(removeSoftwareCursor(`a\x1b[7mX\x1b[0mb`, ""), { line: "aXb", cursorMarker: "" });
+	// APC-bracketed cell (pi-tui ≥1.5), focused editor: same outcome.
+	assert.deepEqual(removeSoftwareCursor(`a${FAKE_START}X${FAKE_END}b`, ""), { line: "aXb", cursorMarker: "" });
+});
+
+test("the settings preview marker lands on the cursor cell in both pi-tui cursor forms", () => {
+	// The marker is consumed by the cursor line so later lines cannot carry a second one.
+	assert.deepEqual(removeSoftwareCursor(`a\x1b[7mX\x1b[0mb`, CURSOR_MARKER), {
+		line: `a${CURSOR_MARKER}Xb`,
+		cursorMarker: "",
+	});
+	assert.deepEqual(removeSoftwareCursor(`a${FAKE_START}X${FAKE_END}b`, CURSOR_MARKER), {
+		line: `a${CURSOR_MARKER}Xb`,
+		cursorMarker: "",
+	});
+	// A truncated line (cursor at the end) has no closing bracket.
+	assert.deepEqual(removeSoftwareCursor(`ab${FAKE_START} `, CURSOR_MARKER), {
+		line: `ab${CURSOR_MARKER} `,
+		cursorMarker: "",
+	});
+	// Lines without a cursor hand the marker on unchanged.
+	assert.deepEqual(removeSoftwareCursor("plain", CURSOR_MARKER), { line: "plain", cursorMarker: CURSOR_MARKER });
 });

@@ -59,12 +59,42 @@ const DEFAULT_CURSOR_STYLE_SEQUENCE = "\x1b[0 q";
 const EDITOR_FRAME_LEFT_INSET = 2;
 const EDITOR_FRAME_HORIZONTAL_CHROME = EDITOR_FRAME_LEFT_INSET * 2;
 
-function removeSoftwareCursor(line: string, cursorMarker = ""): string {
-	return line.replace(/\x1b\[7m([\s\S]*?)\x1b\[0m/g, (_match, cursor: string) => {
-		const replacement = `${cursorMarker}${cursor}`;
-		cursorMarker = "";
-		return replacement;
-	});
+/**
+ * pi-tui ≥1.5 brackets the editor's cursor cell in these APC markers instead of
+ * reverse video (older pi drew `\x1b[7m…\x1b[0m`). Literals, not imports: the
+ * extension still loads on pi versions that do not export them. The TUI resolves
+ * the markers itself for a focused editor; here they are only a handle for the
+ * live preview, which needs the cursor position while the editor is unfocused.
+ */
+const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
+const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
+
+/**
+ * Strips pi's software cursor styling from one rendered line (non-block styles
+ * use the terminal cursor). When `cursorMarker` is set — the live settings
+ * preview under an overlay — it is inserted once at the cursor position so the
+ * TUI places the hardware cursor there although the editor has no focus.
+ * Returns the line and the marker still available for the following lines.
+ * Exported for the unit tests of both cursor forms.
+ */
+export function removeSoftwareCursor(line: string, cursorMarker: string): { line: string; cursorMarker: string } {
+	if (line.includes(FAKE_CURSOR_START)) {
+		// The cell's text stays; only the APC brackets go (same result as the
+		// TUI's own resolution for a focused editor with the hardware cursor on).
+		const marked = cursorMarker === "" ? line : line.replace(FAKE_CURSOR_START, `${cursorMarker}${FAKE_CURSOR_START}`);
+		return {
+			line: marked.replaceAll(FAKE_CURSOR_START, "").replaceAll(FAKE_CURSOR_END, ""),
+			cursorMarker: "", // this line carried the cursor: the preview marker is placed
+		};
+	}
+	return {
+		line: line.replace(/\x1b\[7m([\s\S]*?)\x1b\[0m/g, (_match, cursor: string) => {
+			const replacement = `${cursorMarker}${cursor}`;
+			cursorMarker = "";
+			return replacement;
+		}),
+		cursorMarker,
+	};
 }
 
 function configureCursor(tui: TUI, cursorStyle: CursorStyle): void {
@@ -286,8 +316,8 @@ export class OpenTuiEditor extends CustomEditor {
 		if (this.focused) this.previewHardwareCursor = false;
 		return renderedLines.map((line) => {
 			const rendered = removeSoftwareCursor(line, cursorMarker);
-			if (rendered !== line) cursorMarker = "";
-			return rendered;
+			cursorMarker = rendered.cursorMarker;
+			return rendered.line;
 		});
 	}
 

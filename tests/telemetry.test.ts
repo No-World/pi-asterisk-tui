@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
+	AgentSettledEvent,
 	ExtensionAPI,
 	ExtensionContext,
 	MessageUpdateEvent,
@@ -21,6 +22,9 @@ import {
 } from "../extensions/asterisk-tui/telemetry.ts";
 import { resolveGlyphs } from "../extensions/asterisk-tui/icons.ts";
 import { estimateStreamedTokens } from "../extensions/asterisk-tui/utils.ts";
+
+/** `aborted` is required from pi 1.1 and excess on older event types: one assertion keeps both generations compiling. */
+const settledEvent = () => ({ type: "agent_settled", aborted: false }) as AgentSettledEvent;
 
 const theme = {
 	fg: (_color: string, text: string) => text,
@@ -341,7 +345,7 @@ test("excludes tool gaps between assistant messages", () => {
 		}
 		now = secondStartMs + 400;
 		endTurn(tracker, second, 1);
-		return tracker.handle({ type: "agent_settled" })!;
+		return tracker.handle(settledEvent())!;
 	}
 
 	assert.equal(measure(0).tps, 50);
@@ -368,7 +372,7 @@ test("includes every message's tokens and generation time", () => {
 	}
 	now = 700;
 	endTurn(tracker, measured, 1);
-	const telemetry = tracker.handle({ type: "agent_settled" })!;
+	const telemetry = tracker.handle(settledEvent())!;
 
 	assert.equal(telemetry.tps, 35.7);
 	assert.equal(telemetry.measurementMs, 700);
@@ -389,7 +393,7 @@ test("counts cache-write tokens as input, matching /session's uncached figure", 
 	tracker.handle(update(message));
 	now = 150;
 	endTurn(tracker, message);
-	const telemetry = tracker.handle({ type: "agent_settled" })!;
+	const telemetry = tracker.handle(settledEvent())!;
 
 	assert.equal(telemetry.inputTokens, 27099);
 	assert.equal(telemetry.cacheReadTokens, 5000);
@@ -431,7 +435,7 @@ test("aggregates all output and generation time across an agent run", () => {
 	now = 1_600;
 	endTurn(tracker, second, 2);
 	now = 1_700;
-	const telemetry = tracker.handle({ type: "agent_settled" })!;
+	const telemetry = tracker.handle(settledEvent())!;
 
 	assert.equal(telemetry.tps, 37.9);
 	assert.equal(telemetry.measurementMs, 1_450);
@@ -593,7 +597,7 @@ test("working output tokens survive turn boundaries within an agent run", () => 
 	// The run settles; the next agent run starts from a clean slate.
 	const settled = makeMessage(5, 50);
 	endTurn(tracker, settled, 1);
-	tracker.handle({ type: "agent_settled" });
+	tracker.handle(settledEvent());
 	tracker.handle({ type: "agent_start" });
 	assert.equal(tracker.getRunOutputTokens(), 0);
 });
@@ -638,7 +642,7 @@ test("asterisk-tui notifies once after a complete agent run", () => {
 	emit("turn_end", { type: "turn_end", turnIndex: 0, message, toolResults: [], messageEntryId: "m1", toolResultEntryIds: [], ...BOUNDARY_FIXTURE });
 
 	assert.equal(notifications.length, 0);
-	emit("agent_settled", { type: "agent_settled" });
+	emit("agent_settled", settledEvent());
 	// persist on (default): the entry replaces the transient notify — it renders
 	// as a transcript line via the registered entry renderer instead
 	assert.equal(notifications.length, 0);
@@ -688,7 +692,7 @@ test("turn summary tracks thinking time and tool counts across a run", () => {
 	now = 7_000;
 	endTurn(tracker, second, 1);
 
-	tracker.handle({ type: "agent_settled" });
+	tracker.handle(settledEvent());
 	const summary = tracker.getLastTurnSummary()!;
 	assert.equal(summary.thinkingMs, 3_000);
 	assert.equal(summary.toolCalls, 3);
@@ -754,7 +758,7 @@ test("run metrics accumulate input, cache and generation across messages", () =>
 	assert.equal(tracker.getOutputTps(), 30);
 
 	// a fresh run resets the accumulators
-	tracker.handle({ type: "agent_settled" });
+	tracker.handle(settledEvent());
 	tracker.handle({ type: "agent_start" });
 	assert.equal(tracker.getRunInputTokens(), 0);
 	assert.equal(tracker.getRunGenerationMs(), 0);
@@ -836,7 +840,7 @@ test("run response-time speed and session-average speed track their own scopes",
 
 	// session average uses streaming windows only, so it stays higher
 	assert.ok(tracker.getSessionTps()! > tracker.getRunActiveTps()!);
-	tracker.handle({ type: "agent_settled" });
+	tracker.handle(settledEvent());
 	tracker.handle({ type: "agent_start" });
 	assert.equal(tracker.getRunActiveTps(), null); // fresh run: no tokens yet
 	assert.ok(tracker.getSessionTps()! > 0, "session average survives run boundaries");
@@ -867,7 +871,7 @@ test("tool-execution time is excluded from elapsed and run speed", () => {
 	assert.equal(tracker.getRunActiveTps(), 47.6);
 
 	// fresh run resets the tool windows
-	tracker.handle({ type: "agent_settled" });
+	tracker.handle(settledEvent());
 	tracker.handle({ type: "agent_start" });
 	assert.equal(tracker.getToolBusyMs(), 0);
 });

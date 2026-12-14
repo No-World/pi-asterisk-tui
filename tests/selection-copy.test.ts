@@ -521,7 +521,8 @@ test("e2e: raw copy of a table inside a user message (Box-wrapped, OSC133, blank
 			rebuild() {},
 			children: userInner.children,
 			render: (width: number) => {
-				const lines = userInner.render(width);
+				// pi-tui ≥1.6 returns the container's cached array: copy before the OSC 133 edits.
+				const lines = [...userInner.render(width)];
 				if (lines.length > 0) {
 					lines[0] = `\x1b]133;A\x07${lines[0]}`;
 					lines[lines.length - 1] = `\x1b]133;B\x07\x1b]133;C\x07${lines[lines.length - 1]}`;
@@ -538,7 +539,7 @@ test("e2e: raw copy of a table inside a user message (Box-wrapped, OSC133, blank
 			setHideThinkingBlock() {},
 			children: assistantContent.children,
 			render: (width: number) => {
-				const lines = assistantContent.render(width);
+				const lines = [...assistantContent.render(width)];
 				if (lines.length > 0) {
 					lines[0] = `\x1b]133;A\x07${lines[0]}`;
 					lines[lines.length - 1] = `\x1b]133;B\x07\x1b]133;C\x07${lines[lines.length - 1]}`;
